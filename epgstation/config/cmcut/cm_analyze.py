@@ -73,6 +73,58 @@ def detect(buckets, duration, *, logo=LOGO_LIMIT, sub=SUB_LIMIT,
     return intervals
 
 
+def protect(buckets, duration, candidates, *, tail_limit=300, mid_limit=180,
+            faint=0.05, sustained=3, card_limit=75, strong=0.5, pad=6,
+            negative=-0.5, active=12):
+    """Only remove or shorten cuts. Keep pre-filter sanity failures visible."""
+    cuts, review = [], []
+    if len(candidates) > 7 or sum(e-s for s, e in candidates) > duration * .40:
+        for b in buckets:
+            b["cm"] = False
+        return [], [{'reason': 'unsafe_candidates'}]
+    for s, e in candidates:
+        tail = duration - e < 1
+        i = s // STEP
+        run = [b for b in buckets[i:] if b['t'] < e]
+        reason = None
+        keep = e
+        if e-s > (tail_limit if tail else mid_limit):
+            reason = 'long_tail' if tail else 'long_break'
+            # Resume only after a weak but persistent watermark, followed
+            # by two near-zero readings. Keep the first as transition margin.
+            weak = 0
+            seen = False
+            for a, b in zip(run, run[1:]):
+                weak = weak + 1 if a['logo'] >= CORE_LOGO else 0
+                seen |= weak >= sustained
+                if seen and max(abs(a['logo']), abs(b['logo'])) < CORE_LOGO:
+                    keep = b['t']
+                    break
+        elif (all(b['sub'] == IDLE_SUB for b in run)
+              and sum(b['logo'] <= negative for b in run) >= 2):
+            reason = 'idle_negative_logo'
+        elif tail and len(run) >= sustained and all(
+                b['logo'] >= faint for b in run[:sustained]):
+            reason = 'faint_tail'
+            keep = s + sustained * STEP
+        elif any(all(b['sub'] >= active and b['logo'] >= CORE_LOGO for b in run[j:j+sustained])
+                 for j in range(len(run)-sustained+1)):
+            reason = 'subtitle_and_logo'
+        elif tail and e-s <= card_limit and i and buckets[i-1]['logo'] >= strong:
+            reason = 'possible_card'
+            keep = s + pad
+        if reason:
+            if e-keep < MIN_SECONDS:
+                keep = e
+            review.append({'reason': reason, 'protected': [s, keep]})
+            s = keep
+        if s < e:
+            cuts.append([s, e])
+    for b in buckets:
+        b['cm'] = any(s <= b['t'] < e for s, e in cuts)
+    return cuts, review
+
+
 def main():
     import numpy as np
     from PIL import Image, ImageFilter
@@ -125,7 +177,8 @@ def main():
         sub = sub_hist.get(t, 0)
         buckets.append({'t':t,'logo':logo,'sub':sub})
         t += STEP
-    intervals = detect(buckets, duration)
+    candidates = detect(buckets, duration)
+    intervals, review = protect(buckets, duration, candidates)
     for b in buckets:
         b['logo'] = round(b['logo'], 3)
     program=[]; prev=0
@@ -133,7 +186,7 @@ def main():
         if s>prev: program.append([prev,s])
         prev=e
     if prev<duration and duration-prev>=1: program.append([prev,round(duration,1)])
-    json.dump({'duration':duration,'cm_intervals':intervals,'program_intervals':program,'buckets':buckets},open(out,'w'),ensure_ascii=False)
+    json.dump({'duration':duration,'candidate_intervals':candidates,'review':review,'cm_intervals':intervals,'program_intervals':program,'buckets':buckets},open(out,'w'),ensure_ascii=False)
     print(json.dumps({'cm_intervals':intervals,'program_intervals':program}))
 
 
