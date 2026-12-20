@@ -38,21 +38,20 @@ python3 tools/storage_move.py --retry /stage/ready /mnt/nas/Record/test --verify
   認証情報は外部で管理する。強制停止時のpartialや正式名公開後の二重残存は人手で照合し、自動上書きしない。
   hardマウントのNFS応答停止時はI/Oが待ち続ける可能性がある。ワーカーの最終成功時刻とHDD残量を別監視する。
 
-## EPGStationへの接続案
+## EPGStationの保存先（2026-12-20 適用済み）
 
-既存のrecordedとencordedの定義とbindは維持する。以下は追加用Compose例。
-NAS停止時の再起動依存を避けるため、NAS行はリンク採用時だけ追加し、起動と復旧を別途試験する。
+既存の recorded、encorded とそのbindを先頭から順に維持し、HDDの保存先を2件追加した。
+既定の録画先は従来の recorded。新規分でHDDを使う場合は録画先と出力先を明示選択する。
+自動転送フックは無効。NAS停止時の起動・復旧は未検証。
 
-```yaml
-services:
-  epgstation:
-    volumes:
-      - /srv/record-hdd/recorded:/app/record-hdd
-      - /srv/record-hdd/encorded:/app/encode-hdd
-      - /mnt/nas/Record:/mnt/nas/Record:ro
+[storage.example.yml](storage.example.yml) と同じ内容を storage.yml として配置した。
+HDDとNASのマウントを確認し、以後の再作成でも両ファイルを指定する。
+
+```sh
+docker compose -f docker-compose.yml -f storage.yml up -d --no-deps epgstation
 ```
 
-config.yml の recorded 配列末尾に以下を追加する案。
+config.yml の recorded 配列末尾に以下を追加した。GET /api/config の recorded でも4件の順序を確認した。
 
 ```yaml
     - name: record-hdd
@@ -61,7 +60,7 @@ config.yml の recorded 配列末尾に以下を追加する案。
       path: '%ROOT%/encode-hdd'
 ```
 
-新規分の保存先を明示選択する。CMカットの一時ファイルはOUTPUTに隣接する。
-DB登録ファイルを単純移動すると再生パスが切れる。リンク方式ではLXCと同じ絶対パスでNASを読取専用公開する。
-適用前にコンテナ内で読取、アプリのリンク許可、再生・削除時の挙動を検証する。リンク削除後のNAS実体の管理は別途必要。
+CMカットの一時ファイルはOUTPUTに隣接する。
+DB登録ファイルを単純移動すると再生パスが切れる。NASはLXCと同じ絶対パス /mnt/nas/Record で読取専用公開済み。
+リンク運用の開始前に対象ファイルの読取、アプリのリンク許可、再生・削除時の挙動を検証する。リンク削除後のNAS実体の管理は別途必要。
 NAS非公開時はDB登録済みファイルの移動を行わない。

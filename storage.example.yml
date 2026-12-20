@@ -1,0 +1,6 @@
+services:
+  epgstation:
+    volumes:
+      - /srv/record-hdd/recorded:/app/record-hdd
+      - /srv/record-hdd/encorded:/app/encode-hdd
+      - /mnt/nas/Record:/mnt/nas/Record:ro
