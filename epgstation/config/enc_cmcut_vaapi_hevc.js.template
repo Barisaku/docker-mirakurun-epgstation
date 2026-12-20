@@ -1,0 +1,210 @@
+// CM-cut VAAPI HEVC encode profile (parallel environment)
+// Based on enc_vaapi_hevc.js (validated params: qp21, deinterlace_vaapi,
+// scale 1920x1080 p010, libfdk_aac 192k, mov_text subtitles).
+// Phase 1: CM analysis (logo coef + subtitle rate) -> progress 0-5%
+// Phase 2: ffmpeg trim/concat encode -> progress 5-100%
+// Fallback: if channel logo unknown or analysis fails, normal encode.
+const spawn = require('child_process').spawn;
+const execFile = require('child_process').execFile;
+const fs = require('fs');
+const path = require('path');
+const ffmpeg = process.env.FFMPEG;
+const ffprobe = process.env.FFPROBE;
+const input = process.env.INPUT;
+const output = process.env.OUTPUT;
+const channelId = process.env.CHANNELID;
+const isDualMono = parseInt(process.env.AUDIOCOMPONENTTYPE, 10) == 2;
+const audioBitrate = '192k';
+const qp = 21;
+const configDir = '/app/config/cmcut';
+
+let lastPercent = 0;
+function progress(percent, log) {
+    if (!isFinite(percent)) percent = lastPercent;
+    percent = Math.max(lastPercent, Math.min(percent, 1));
+    lastPercent = percent;
+    console.log(JSON.stringify({ type: 'progress', percent: percent, log: log }));
+}
+function run(cmd, args) {
+    return new Promise((resolve, reject) => {
+        execFile(cmd, args, { maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+            if (err) reject(new Error(stderr || err.message)); else resolve(stdout);
+        });
+    });
+}
+async function getDuration(filePath) {
+    const out = await run(ffprobe, ['-v', '0', '-show_format', '-of', 'json', filePath]);
+    return parseFloat(JSON.parse(out).format.duration);
+}
+function shiftAss(assPath, intervals, outPath) {
+    const lines = fs.readFileSync(assPath, 'utf8').split('\n');
+    const toSec = s => { const p = s.split(':'); return (+p[0]) * 3600 + (+p[1]) * 60 + parseFloat(p[2]); };
+    const toStr = v => {
+        const cs = Math.round(v * 100);
+        const h = Math.floor(cs / 360000), m = Math.floor(cs % 360000 / 6000), sec = Math.floor(cs % 6000 / 100), c = cs % 100;
+        return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(c).padStart(2, '0')}`;
+    };
+    const kept = [];
+    for (const line of lines) {
+        if (!line.startsWith('Dialogue:')) { kept.push(line); continue; }
+        const parts = line.split(',');
+        const start = toSec(parts[1]), end = toSec(parts[2]);
+        // intervals are program intervals; map to concatenated timeline:
+        // new = (sum of durations of earlier program intervals) + (start - interval start)
+        let acc = 0, mapped = null;
+        for (const [s, e] of intervals) {
+            const os = Math.max(start, s), oe = Math.min(end, e);
+            if (oe > os) { mapped = [acc + (os - s), acc + (oe - s)]; break; }
+            acc += e - s;
+        }
+        if (!mapped) { shiftAss.dropped = (shiftAss.dropped || 0) + 1; continue; }
+        parts[1] = toStr(mapped[0]);
+        parts[2] = toStr(Math.max(mapped[0] + 0.01, mapped[1]));
+        kept.push(parts.join(','));
+    }
+    fs.writeFileSync(outPath, kept.join('\n'));
+}
+(async () => {
+    let duration;
+    try { duration = await getDuration(input); } catch (e) { console.error('getDuration failed: ' + e.message); process.exitCode = 1; return; }
+    if (!isFinite(duration) || duration <= 0) { console.error('invalid duration'); process.exitCode = 1; return; }
+    let intervals = null;
+    try {
+        const logos = JSON.parse(fs.readFileSync(path.join(configDir, 'logos.json'), 'utf8'));
+        const conf = logos[channelId];
+        if (conf) {
+            progress(0.01, 'CM analysis start');
+            const tmpJson = output + '.cm.json';
+            await run('python3', [path.join(configDir, 'cm_analyze.py'), input,
+                path.join(configDir, conf.template), ...conf.bbox.map(String), tmpJson]);
+            const result = JSON.parse(fs.readFileSync(tmpJson, 'utf8'));
+            const cmTotal = result.cm_intervals.reduce((a, [s, e]) => a + (e - s), 0);
+            const progTotal = result.program_intervals.reduce((a, [s, e]) => a + (e - s), 0);
+            const sane = result.cm_intervals.length > 0 && result.program_intervals.length > 0
+                && cmTotal <= duration * 0.40 && progTotal >= duration * 0.50
+                && result.cm_intervals.length <= 7;
+            if (sane) {
+                intervals = result.program_intervals;
+                progress(0.05, 'CM intervals: ' + JSON.stringify(result.cm_intervals));
+            } else if (result.cm_intervals.length > 0) {
+                progress(0.05, `CM analysis rejected by sanity check (cm=${cmTotal}s/${duration}s, intervals=${result.cm_intervals.length}), fallback to normal encode`);
+            }
+        }
+    } catch (e) {
+        progress(0.05, 'CM analysis failed, fallback to normal encode: ' + e.message);
+        intervals = null;
+    }
+    const args = ['-y', '-nostdin', '-analyzeduration', '10M', '-probesize', '50M', '-ignore_unknown',
+        '-vaapi_device', '/dev/dri/renderD128', '-fix_sub_duration', '-i', input];
+    let programDuration = duration;
+    if (intervals) {
+        // subtitle extraction + shift
+        let subInput = null;
+        try {
+            const assRaw = output + '.ass', assCut = output + '.cut.ass';
+            await run(ffmpeg, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-fix_sub_duration',
+                '-i', input, '-map', '0:s:0', '-c:s', 'ass', '-y', assRaw]);
+            shiftAss(assRaw, intervals, assCut);
+            subInput = assCut;
+        } catch (e) { subInput = null; progress(0.05, 'subtitle extraction failed, encoding without subtitles: ' + e.message); }
+        if (subInput) args.push('-i', subInput);
+        // chapters metadata
+        const metaPath = output + '.ffmeta';
+        let meta = ';FFMETADATA1\n', acc = 0;
+        intervals.forEach(([s, e], i) => {
+            meta += `[CHAPTER]\nTIMEBASE=1/1000\nSTART=${Math.round(acc * 1000)}\nEND=${Math.round((acc + e - s) * 1000)}\ntitle=Part ${i + 1}\n`;
+            acc += e - s;
+        });
+        fs.writeFileSync(metaPath, meta);
+        programDuration = acc;
+        args.push('-i', metaPath);
+        const metaIdx = subInput ? 2 : 1;
+        let fc = '';
+        intervals.forEach(([s, e], i) => {
+            fc += `[0:v]trim=start=${s}:end=${e},setpts=PTS-STARTPTS[v${i}];`;
+            fc += `[0:a]atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS[a${i}];`;
+        });
+        fc += intervals.map((_, i) => `[v${i}]`).join('') + `concat=n=${intervals.length}:v=1:a=0[vc];`;
+        fc += intervals.map((_, i) => `[a${i}]`).join('') + `concat=n=${intervals.length}:v=0:a=1[ac];`;
+        fc += `[vc]format=nv12,hwupload,deinterlace_vaapi,scale_vaapi=h=1080:w=1920:format=p010[vout]`;
+        if (isDualMono) fc += `;[ac]channelsplit[FL][FR]`;
+        args.push('-filter_complex', fc, '-map', '[vout]', '-c:v', 'hevc_vaapi',
+            '-pix_fmt', 'yuv420p10le', '-profile:v', '2', '-tag:v', 'hvc1', '-movflags', '+faststart');
+        if (isDualMono) {
+            args.push('-map', '[FL]', '-map', '[FR]', '-metadata:s:a:0', 'language=jpn', '-metadata:s:a:1', 'language=eng');
+        } else {
+            args.push('-map', '[ac]');
+        }
+        args.push('-c:a', 'libfdk_aac');
+        if (isDualMono) args.push('-ac:a:0', '1', '-ac:a:1', '1'); else args.push('-ac', '2');
+        if (subInput) args.push('-map', '1:s', '-c:s', 'mov_text');
+        args.push('-map_chapters', String(metaIdx), '-dn');
+    } else {
+        // NOTE: hwaccel args must precede -i; rebuild for fallback
+        args.length = 0;
+        args.push('-y', '-nostdin', '-analyzeduration', '10M', '-probesize', '50M', '-ignore_unknown',
+            '-hwaccel', 'vaapi', '-hwaccel_output_format', 'vaapi', '-vaapi_device', '/dev/dri/renderD128',
+            '-fix_sub_duration', '-i', input,
+            '-map', '0:v', '-c:v', 'hevc_vaapi',
+            '-vf', 'format=vaapi,hwupload,deinterlace_vaapi,scale_vaapi=h=1080:w=1920:format=p010',
+            '-pix_fmt', 'yuv420p10le', '-profile:v', '2', '-tag:v', 'hvc1', '-movflags', '+faststart');
+        if (isDualMono) {
+            args.push('-filter_complex', 'channelsplit[FL][FR]', '-map', '[FL]', '-map', '[FR]',
+                '-metadata:s:a:0', 'language=jpn', '-metadata:s:a:1', 'language=eng');
+        } else {
+            args.push('-map', '0:a');
+        }
+        args.push('-c:a', 'libfdk_aac');
+        if (isDualMono) args.push('-ac:a:0', '1', '-ac:a:1', '1'); else args.push('-ac', '2');
+        args.push('-map', '0:s?', '-c:s', 'mov_text');
+    }
+    // movie_timescale 1000: default timescale overflows chapter track when mov_text present
+    if (intervals) args.push('-movie_timescale', '1000');
+    args.push('-qp', String(qp), '-g', '60', '-bf', '0', '-f', 'mp4', '-ar', '48000', '-ab', audioBitrate, output);
+    const runFfmpeg = (ffArgs, useIntervals) => new Promise(resolve => {
+        const child = spawn(ffmpeg, ffArgs);
+        const errTail = [];
+        child.stderr.on('data', data => {
+            for (const str of String(data).split('\n')) {
+                if (str.trim()) { errTail.push(str.trim()); if (errTail.length > 30) errTail.shift(); }
+                if (!str.startsWith('frame')) continue;
+                const m = str.match(/time=\s*(\d+):(\d+):([\d.]+)/);
+                if (!m) continue;
+                const current = (+m[1]) * 3600 + (+m[2]) * 60 + parseFloat(m[3]);
+                const percent = useIntervals ? 0.05 + 0.95 * (current / programDuration) : 0.05 + 0.95 * (current / duration);
+                progress(percent, str.trim());
+            }
+        });
+        const onSig = sig => child.kill(sig);
+        process.on('SIGINT', onSig); process.on('SIGTERM', onSig);
+        child.on('error', err => { console.error('ffmpeg spawn error: ' + err.message); resolve(1); });
+        child.on('close', (code, signal) => {
+            process.removeListener('SIGINT', onSig); process.removeListener('SIGTERM', onSig);
+            if (code !== 0 || signal) console.error('ffmpeg failed code=' + code + ' signal=' + signal + '\n' + errTail.join('\n'));
+            resolve(code === 0 && !signal ? 0 : (code || 1));
+        });
+    });
+    let code = await runFfmpeg(args, !!intervals);
+    if (code !== 0 && intervals) {
+        // CM-cut specific failure: remove partial output, retry once as normal encode
+        progress(0.05, 'CM-cut encode failed, retrying as normal encode');
+        try { fs.unlinkSync(output); } catch (e) {}
+        intervals = null;
+        const fb = ['-y', '-nostdin', '-analyzeduration', '10M', '-probesize', '50M', '-ignore_unknown',
+            '-hwaccel', 'vaapi', '-hwaccel_output_format', 'vaapi', '-vaapi_device', '/dev/dri/renderD128',
+            '-fix_sub_duration', '-i', input, '-map', '0:v', '-c:v', 'hevc_vaapi',
+            '-vf', 'format=vaapi,hwupload,deinterlace_vaapi,scale_vaapi=h=1080:w=1920:format=p010',
+            '-pix_fmt', 'yuv420p10le', '-profile:v', '2', '-tag:v', 'hvc1', '-movflags', '+faststart'];
+        if (isDualMono) fb.push('-filter_complex', 'channelsplit[FL][FR]', '-map', '[FL]', '-map', '[FR]',
+            '-metadata:s:a:0', 'language=jpn', '-metadata:s:a:1', 'language=eng');
+        else fb.push('-map', '0:a');
+        fb.push('-c:a', 'libfdk_aac');
+        if (isDualMono) fb.push('-ac:a:0', '1', '-ac:a:1', '1'); else fb.push('-ac', '2');
+        fb.push('-map', '0:s?', '-c:s', 'mov_text', '-qp', String(qp), '-g', '60', '-bf', '0',
+            '-f', 'mp4', '-ar', '48000', '-ab', audioBitrate, output);
+        code = await runFfmpeg(fb, false);
+    }
+    if (code !== 0) { try { fs.unlinkSync(output); } catch (e) {} }
+    else progress(1, 'done');
+    process.exitCode = code;
+})();

@@ -21,3 +21,6 @@
 /epgstation/data/*.json
 /docker-compose.yml
 !.gitkeep
+!/epgstation/config/cmcut/cm_analyze.py
+!/epgstation/config/cmcut/logos.json.example
+!/epgstation/config/cmcut/
