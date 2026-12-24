@@ -10,7 +10,7 @@ EPGStation環境を再構築するための手順。秘密情報（DBパスワ�
 |---|---|
 | コード、Dockerfile、エンコードスクリプト、設定雛形 | このリポジトリ（作業ブランチ `epgstation2-cmcut`） |
 | ロゴテンプレート画像、実configの値（秘密情報を除く）、構成記録 | Obsidian Vault `90_AI共有メモリ/録画環境/` |
-| DBダンプ（予約・ルール・録画済み情報） | NAS `Record/epgstation-db-backup/` |
+| DBダンプ（予約・ルール・録画済み情報） | NAS `Record/epgstation_db_backup/` |
 | 録画データ | NAS `Record/Library/` ほか |
 | パスワード・webhook | 保存しない。再生成・再発行 |
 
@@ -58,7 +58,7 @@ Vaultが使えない場合は `CM_CUT.md` の生成手順で録画・キャプ�
 
 ## 5. DB復元
 
-NAS `Record/epgstation-db-backup/` の最新ダンプを MariaDB へ復元する。
+NAS `Record/epgstation_db_backup/` の最新ダンプを MariaDB へ復元する。
 
 ```sh
 docker compose up -d mysql
