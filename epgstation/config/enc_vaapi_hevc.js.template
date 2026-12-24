@@ -7,7 +7,7 @@ const ffprobe = process.env.FFPROBE;
 const input = process.env.INPUT;
 const output = process.env.OUTPUT;
 const isDualMono = parseInt(process.env.AUDIOCOMPONENTTYPE, 10) == 2;
-const args = ['-y'];
+const args = ['-y', '-nostdin'];
 
 // settings
 const audioBitrate = '192k';
@@ -76,12 +76,16 @@ if (isDualMono) {
         '-map', '[FR]',
         '-metadata:s:a:0', 'language=jpn',
         '-metadata:s:a:1', 'language=eng',
-        '-ac', '1',
     ]);
 } else {
     Array.prototype.push.apply(args, ['-map', '0:a']);
 }
 Array.prototype.push.apply(args, ['-c:a', 'libfdk_aac']);
+if (isDualMono) {
+    Array.prototype.push.apply(args, ['-ac:a:0', '1', '-ac:a:1', '1']);
+} else {
+    Array.prototype.push.apply(args, ['-ac', '2']);
+}
 // 字幕ストリーム設定
 Array.prototype.push.apply(args, ['-map', '0:s?', '-c:s', 'mov_text']);
 
@@ -102,7 +106,6 @@ Array.prototype.push.apply(args, [
     '-f', 'mp4',
     '-ar', '48000',
     '-ab', audioBitrate,
-    '-ac', '2',
 ]);
 
 // 出力ファイル

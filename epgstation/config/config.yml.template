@@ -1,5 +1,5 @@
 port: 8888
-mirakurunPath: http://mirakurun:40772/
+mirakurunPath: http://<MIRAKURUN_HOST>:40772/
 
 # dbtype: sqlite
 # sqlite:
@@ -12,7 +12,7 @@ mysql:
     host: mysql
     port: 3306
     user: epgstation
-    password: epgstation
+    password: <CHANGE_ME>
     database: epgstation
 
 epgUpdateIntervalTime: 5
@@ -57,12 +57,21 @@ encode:
       cmd: '%NODE% %ROOT%/config/enc_hevc.js'
       suffix: .mp4
       rate: 4.0
+    - name: H.265(archive)
+      cmd: '%NODE% %ROOT%/config/enc_hevc_archive.js'
+      suffix: .mp4
+      rate: 4.0
     - name: H.264(vaapi)
       cmd: '%NODE% %ROOT%/config/enc_vaapi.js'
       suffix: .mp4
       rate: 4.0
     - name: H.265(vaapi)
       cmd: '%NODE% %ROOT%/config/enc_vaapi_hevc.js'
+      suffix: .mp4
+      rate: 4.0
+
+    - name: H.265(vaapi)-CMカット
+      cmd: '%NODE% %ROOT%/config/enc_cmcut_vaapi_hevc.js'
       suffix: .mp4
       rate: 4.0
 
