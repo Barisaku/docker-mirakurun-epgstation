@@ -26,21 +26,33 @@
 
 ## 実装
 
-`epgstation/config/cmcut/cm_shadow.py`（新規）＋ `cm_analyze.py` から
-非致命で呼ぶ。解析JSON（`<出力>.mp4.cm.json`）の `shadow` キーと、
-sidecar `<出力>.mp4.cm.shadow.json` の両方へ記録する。
+単一のshadow記録に統合した（同夜に並行した2実装を一本化）。
+
+- `epgstation/config/cmcut/cmcut_shadow.py`: エンコード完了後に
+  `enc_cmcut_vaapi_hevc.js` から detached で起動され、出力MP4の隣に
+  `<出力>.mp4.cm.shadow.json`（schema `cmcut-shadow/1`）と
+  `.cm.shadow.log` を残す。ジョブを遅らせず、失敗してもJSONを残して
+  exit 0。`production_outcome`（cm_applied/encode_code）で、実際に
+  カットが適用されたか・sanity棄却/フォールバック/失敗かを区別できる。
+  特徴抽出は全編の無音（−50dB）＋シーンチェンジ（threads2、nice想定、
+  30分素材で約129秒実測）で、案Aの凍結パラメータをそのまま使う。
+- `epgstation/config/cmcut/cm_shadow.py`: 境界キューと詳細方針の
+  ライブラリ。`cmcut_shadow.py` が全編特徴を渡して `boundary_queue`・
+  `teacher_policy`・`candidate_confidence` を同じsidecarへ付ける。
+- `cm_analyze.py` は無変更。本番判定・カット結果・プロファイル挙動は
+  不変（新旧解析で候補/最終区間/本編区間/buckets完全一致を確認）。
 
 記録内容:
 
-1. `policy`: 上記方針メタデータ（keep/cut分類、決定日、先生用プロンプト）。
-2. `interval_confidence` / `candidate_confidence`: 区間ごとの確定度
-   スコア0〜1（案A式。ロゴ中央値/最大・字幕率・長さ・15秒整合・位置・
-   吸着候補近接・保護ペナルティの内訳 `terms` 付き）。
-3. `snap_proposed_intervals` と境界ごとの `snap_proposal`: 縮小のみ吸着
-   （案A最終パラメータ: noise −50dB、scene 0.4、窓±4秒、q_min 0.35、
-   stay_tol 1.5秒）の候補・品質・移動量・状態。**適用しない**
-   （`snap_applied: false`）。拡大方向の候補は記録に残るが提案には
-   ならない。
+1. `policy` / `teacher_policy`: 上記方針メタデータ（keep/cut分類、
+   決定日、先生用プロンプト。提供ロゴがOP/本編映像に重なる場合は
+   提供=cut、という見落とし対策を含む）。
+2. `intervals[].conf` / `candidate_confidence`: 区間ごとの確定度
+   スコア0〜1（案A式）と15秒整合 `fit15`、保護フラグ。
+3. `snap_proposal`（intervals+moves）と境界ごとの `snap_proposal`:
+   縮小のみ吸着（案A最終パラメータ: noise −50dB、scene 0.4、窓±4秒、
+   q_min 0.35、stay_tol 1.5秒）の候補・品質・移動量・状態。
+   **適用しない**。拡大方向の候補は記録に残るが提案にはならない。
 4. `boundary_queue`: 先生役AI判定用キュー。最終カット境界・候補境界・
    保護区間境界を重複なく列挙し、現在判定（before/after の keep/cut）、
    確定度、吸着提案、紙芝居抽出条件（±30秒・5秒間隔・13枚）、
@@ -49,20 +61,16 @@ sidecar `<出力>.mp4.cm.shadow.json` の両方へ記録する。
    判定し、`teacher` 欄を埋める運用を想定する（原本TS優先、なければ
    `mp4_t` でMP4から抽出）。
 
-特徴抽出は全編再走査ではなく、境界±8秒の窓だけを ffmpeg 入力seekで
-無音（−50dB）とシーンチェンジを取る。入力seekはコンテナの
-start_time に対して相対であることを実TS（start_time=7889.9）で確認済み
-（start_time を加算するとEOF外になる）。1境界あたり数秒、全体240秒の
-予算で打ち切り、失敗は `shadow.errors` に記録してエンコード本線は
-落とさない。`CMCUT_SHADOW=0` で特徴抽出だけ無効化できる（方針・
-確定度・キューは記録継続）。
-
 ## 検証
 
-- 単体テスト14件（既存保護5件＋shadow9件）:
+- 単体テスト27件（保護5＋cmcut_shadow12＋cm_shadow10）:
   `python3 -m unittest discover -s epgstation/config/cmcut`
-- 実素材ドライランと本番反映の記録は運用ノート側（Obsidian録画環境）を
-  参照。
+- 実素材: らんまTS・メダリスト#13 TSで新旧解析の完全一致、境界キュー
+  生成（らんま: 境界6件、吸着提案2件 −3.591秒/+2.882秒、エラーなし）、
+  lasboss MP4で detached 記録（確定度・吸着提案830→833.53、目視正解と
+  一致）を確認。TSの入力seekは start_time 相対であることも実TSで確認。
+- 未検証: 実録画ジョブ経由の初回記録（次回録画で sidecar 出力を確認。
+  EPGStation再起動は不要の想定）。
 
 ## 次の判断材料
 

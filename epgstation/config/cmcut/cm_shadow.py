@@ -13,8 +13,11 @@ This module only records that policy plus, per recording:
 Nothing here changes detect()/protect() results or the encode profile.
 All failures are non-fatal: build_shadow() records errors instead of raising,
 so the encode main line is never taken down by shadow recording.
-Disable feature extraction with CMCUT_SHADOW=0 (policy/confidence/queue are
-still recorded, snap proposals are marked disabled).
+Production wiring: cmcut_shadow.py (detached, after encode) imports
+build_shadow() from here to attach the boundary queue and detailed policy
+to its sidecar record, reusing its full-file silence/scene features.
+cm_analyze.py itself is unchanged. extract_window_features() is a tested
+windowed alternative kept for offline use.
 """
 import json
 import os

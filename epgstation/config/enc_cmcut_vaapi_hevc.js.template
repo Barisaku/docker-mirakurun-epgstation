@@ -69,6 +69,7 @@ function shiftAss(assPath, intervals, outPath) {
     try { duration = await getDuration(input); } catch (e) { console.error('getDuration failed: ' + e.message); process.exitCode = 1; return; }
     if (!isFinite(duration) || duration <= 0) { console.error('invalid duration'); process.exitCode = 1; return; }
     let intervals = null;
+    let shadowAnalysisJson = null;
     try {
         const logos = JSON.parse(fs.readFileSync(path.join(configDir, 'logos.json'), 'utf8'));
         const conf = logos[channelId];
@@ -78,6 +79,7 @@ function shiftAss(assPath, intervals, outPath) {
             await run('python3', [path.join(configDir, 'cm_analyze.py'), input,
                 path.join(configDir, conf.template), ...conf.bbox.map(String), tmpJson]);
             const result = JSON.parse(fs.readFileSync(tmpJson, 'utf8'));
+            shadowAnalysisJson = tmpJson; // shadow recording runs after encode (below)
             const cmTotal = result.cm_intervals.reduce((a, [s, e]) => a + (e - s), 0);
             const progTotal = result.program_intervals.reduce((a, [s, e]) => a + (e - s), 0);
             const sane = result.cm_intervals.length > 0 && result.program_intervals.length > 0
@@ -206,5 +208,19 @@ function shiftAss(assPath, intervals, outPath) {
     }
     if (code !== 0) { try { fs.unlinkSync(output); } catch (e) {} }
     else progress(1, 'done');
+    // Shadow recording ONLY (no judgment change): records confidence / snap proposal for later
+    // labeling. Policy recorded in the JSON: 特報=残す(keep) / 提供=CM扱いで切る(cut) / OP・ED=残す.
+    // Detached fire-and-forget AFTER encode: never delays/fails the job; result ignored.
+    // production_outcome distinguishes applied cuts from sanity-reject/fallback/failed encode.
+    if (shadowAnalysisJson) {
+        try {
+            const outcome = JSON.stringify({ cm_applied: !!intervals, encode_code: code });
+            const logFd = fs.openSync(output + '.cm.shadow.log', 'a');
+            const child = spawn('python3', [path.join(configDir, 'cmcut_shadow.py'), input, shadowAnalysisJson, output + '.cm.shadow.json', outcome],
+                { detached: true, stdio: ['ignore', logFd, logFd] });
+            child.unref();
+            fs.closeSync(logFd);
+        } catch (e) { console.error('shadow: exception ' + e.message); }
+    }
     process.exitCode = code;
 })();

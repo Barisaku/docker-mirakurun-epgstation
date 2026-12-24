@@ -1,13 +1,7 @@
 #!/usr/bin/env python3
 """CM interval analysis: logo coef + subtitle packet rate.
-Usage: cm_analyze.py <ts> <median.png> <x> <y> <w> <h> <out.json>
-
-Policy (2026-12-24): tokubo (special announcements, incl. own-work Blu-ray
-announcements) are kept; sponsor credits (teikyo) are cut like CM; OP/ED/
-programme kept; CM/promos cut. Shadow records (confidence, shrink-only
-snap proposals, teacher-AI boundary queue) are added by cm_shadow.py and
-never change the cut result; see docs/cmcut-shadow-2026-12-24.md."""
-import json, os, statistics, subprocess, sys
+Usage: cm_analyze.py <ts> <median.png> <x> <y> <w> <h> <out.json>"""
+import json, statistics, subprocess, sys
 
 STEP = 10
 LOGO_LIMIT = 0.15
@@ -192,25 +186,7 @@ def main():
         if s>prev: program.append([prev,s])
         prev=e
     if prev<duration and duration-prev>=1: program.append([prev,round(duration,1)])
-    # Shadow records only (confidence / shrink-only snap proposals / teacher
-    # boundary queue). Non-fatal by design: any failure is recorded in the
-    # shadow block and the cut result above is used unchanged.
-    shadow = None
-    try:
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        import cm_shadow
-        enabled = os.environ.get('CMCUT_SHADOW', '1') != '0'
-        provider = (lambda t: cm_shadow.extract_window_features(
-            ts, t, duration, start_time=start_time)) if enabled else None
-        shadow = cm_shadow.build_shadow(
-            duration, buckets, candidates, intervals, review, program,
-            feature_provider=provider,
-            source_name=os.path.basename(ts), enabled=enabled)
-        cm_shadow.write_sidecar(out, shadow)
-    except Exception as exc:
-        shadow = {'version': 1, 'mode': 'shadow_only_not_applied',
-                  'errors': [f'{type(exc).__name__}: {exc}']}
-    json.dump({'duration':duration,'candidate_intervals':candidates,'review':review,'cm_intervals':intervals,'program_intervals':program,'buckets':buckets,'shadow':shadow},open(out,'w'),ensure_ascii=False)
+    json.dump({'duration':duration,'candidate_intervals':candidates,'review':review,'cm_intervals':intervals,'program_intervals':program,'buckets':buckets},open(out,'w'),ensure_ascii=False)
     print(json.dumps({'cm_intervals':intervals,'program_intervals':program}))
 
 

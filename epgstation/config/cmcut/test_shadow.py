@@ -126,6 +126,21 @@ class ShadowTest(unittest.TestCase):
         self.assertEqual(feat['silences'], [[900.203, 901.322]])
         self.assertEqual(feat['scenes'], [[900.24, 0.912]])
 
+    def test_cmcut_shadow_record_carries_boundary_queue(self):
+        import cmcut_shadow
+        analysis = {'duration': 1800, 'cm_intervals': [[300, 390]],
+                    'candidate_intervals': [[300, 390]],
+                    'program_intervals': [[0, 300], [390, 1800]],
+                    'buckets': buckets(), 'review': []}
+        feats = {'silence': [[386.5, 387.5]], 'scenes': [[387.0, 0.8]]}
+        rec = cmcut_shadow.build_record('x.ts', analysis, feats, [])
+        self.assertEqual(rec['cm_intervals'], [[300, 390]])
+        self.assertEqual(len(rec['boundary_queue']), 2)
+        end = next(q for q in rec['boundary_queue'] if q['kind'] == 'end')
+        self.assertEqual(end['snap_proposal']['status'], 'would_move')
+        self.assertIn('tokubo', rec['teacher_policy']['keep'])
+        self.assertIn('teikyo', rec['teacher_policy']['cut'])
+
     def test_disabled_and_sidecar_path(self):
         shadow = build_shadow(1800, buckets(), [[300, 390]], [[300, 390]],
                               [], [[0, 300], [390, 1800]], enabled=False)
